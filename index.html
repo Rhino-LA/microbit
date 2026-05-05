@@ -64,21 +64,33 @@
         });
 
         // 解析 GeoJSON 格式，將特徵轉換為我們好運算的陣列
+     // 解析 GeoJSON 格式，支援 Polygon 與 MultiPolygon
         function parseGeoJson(data) {
             let zones = [];
             if (data.features) {
                 data.features.forEach(feature => {
-                    if (feature.geometry && feature.geometry.type === "Polygon") {
-                        // 假設 GeoJSON 中的屬性帶有類型，沒有的話預設為 RED
+                    if (feature.geometry) {
+                        // 嘗試抓取名稱，如果官方檔案沒寫，就顯示預設名稱
                         let zoneType = (feature.properties && feature.properties.type) ? feature.properties.type : "RED";
-                        let zoneName = (feature.properties && feature.properties.name) ? feature.properties.name : "未知管制區";
+                        let zoneName = (feature.properties && feature.properties.name) ? feature.properties.name : "官方管制空域";
                         
-                        zones.push({
-                            name: zoneName,
-                            type: zoneType,
-                            // GeoJSON 的座標格式是 [經度(lon), 緯度(lat)]
-                            polygon: feature.geometry.coordinates[0] 
-                        });
+                        if (feature.geometry.type === "Polygon") {
+                            // 處理單一多邊形
+                            zones.push({
+                                name: zoneName,
+                                type: zoneType,
+                                polygon: feature.geometry.coordinates[0] 
+                            });
+                        } else if (feature.geometry.type === "MultiPolygon") {
+                            // 處理多重多邊形 (官方圖資最常用的格式)
+                            feature.geometry.coordinates.forEach(polyCoords => {
+                                zones.push({
+                                    name: zoneName,
+                                    type: zoneType,
+                                    polygon: polyCoords[0]
+                                });
+                            });
+                        }
                     }
                 });
             }
