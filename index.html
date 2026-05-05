@@ -3,94 +3,174 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>無人機禁航區檢測器</title>
+    <title>無人機禁航區檢測器 (圖資讀取版)</title>
     <style>
-        body { font-family: sans-serif; text-align: center; padding: 50px; }
-        button { padding: 15px 30px; font-size: 18px; margin: 10px; cursor: pointer; }
-        #status { margin-top: 20px; font-weight: bold; color: blue; }
+        body { font-family: sans-serif; text-align: center; padding: 20px; background-color: #f4f4f9; }
+        .container { max-width: 600px; margin: auto; background: white; padding: 20px; border-radius: 10px; box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
+        button, input[type="file"] { padding: 12px 20px; font-size: 16px; margin: 10px; cursor: pointer; border-radius: 5px; }
+        button { border: none; background-color: #007bff; color: white; }
+        button:disabled { background-color: #cccccc; cursor: not-allowed; }
+        .status-box { margin-top: 20px; padding: 20px; border-radius: 8px; font-size: 20px; font-weight: bold; }
+        .safe { background-color: #d4edda; color: #155724; }
+        .warning { background-color: #fff3cd; color: #856404; }
+        .danger { background-color: #f8d7da; color: #721c24; }
+        .info-text { font-size: 14px; color: #666; margin-bottom: 10px; }
     </style>
 </head>
 <body>
 
-    <h2>micro:bit 空域警報中繼站</h2>
-    <button id="connectBtn">1. 連線 micro:bit</button>
-    <button id="startGpsBtn" disabled>2. 啟動 GPS 監測</button>
-    
-    <div id="status">目前狀態：尚未連線</div>
-    <div id="gpsData">座標：尚未取得</div>
+    <div class="container">
+        <h2>🚁 空域警報中繼站</h2>
+        
+        <div class="info-text">第一步：上傳圖資 (支援 GeoJSON 格式)</div>
+        <input type="file" id="mapUpload" accept=".json, .geojson">
+        <div id="mapStatus" class="info-text" style="color: blue;">尚未載入圖資</div>
+        
+        <hr>
+
+        <button id="connectBtn">第二步：連線 micro:bit</button>
+        <button id="startGpsBtn" disabled>第三步：啟動 GPS</button>
+        
+        <div id="statusBox" class="status-box safe">
+            目前狀態：等待操作...
+        </div>
+        <div id="gpsData">座標：尚未取得</div>
+    </div>
 
     <script>
         let bluetoothDevice;
         let uartCharacteristic;
-        const statusDiv = document.getElementById('status');
+        let uploadedZones = []; // 用來存放解析後的多邊形圖資
+        const statusBox = document.getElementById('statusBox');
         const gpsDataDiv = document.getElementById('gpsData');
 
-        // 模擬一個禁航區中心點 (例如：曾文溪流域附近的某個測試點)
-        const restrictedZone = { lat: 23.2, lon: 120.3, radiusKm: 2.0 };
+        // === 1. 讀取並解析使用者上傳的 GeoJSON 圖資 ===
+        document.getElementById('mapUpload').addEventListener('change', function(event) {
+            const file = event.target.files[0];
+            if (!file) return;
 
-        // 1. 藍牙連線邏輯
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    const geoJson = JSON.parse(e.target.result);
+                    uploadedZones = parseGeoJson(geoJson);
+                    document.getElementById('mapStatus').innerText = `✅ 成功載入 ${uploadedZones.length} 個管制區塊！`;
+                } catch (error) {
+                    document.getElementById('mapStatus').innerText = `❌ 圖資解析失敗：請確認是否為正確的 GeoJSON 格式`;
+                    document.getElementById('mapStatus').style.color = 'red';
+                }
+            };
+            reader.readAsText(file);
+        });
+
+        // 解析 GeoJSON 格式，將特徵轉換為我們好運算的陣列
+        function parseGeoJson(data) {
+            let zones = [];
+            if (data.features) {
+                data.features.forEach(feature => {
+                    if (feature.geometry && feature.geometry.type === "Polygon") {
+                        // 假設 GeoJSON 中的屬性帶有類型，沒有的話預設為 RED
+                        let zoneType = (feature.properties && feature.properties.type) ? feature.properties.type : "RED";
+                        let zoneName = (feature.properties && feature.properties.name) ? feature.properties.name : "未知管制區";
+                        
+                        zones.push({
+                            name: zoneName,
+                            type: zoneType,
+                            // GeoJSON 的座標格式是 [經度(lon), 緯度(lat)]
+                            polygon: feature.geometry.coordinates[0] 
+                        });
+                    }
+                });
+            }
+            return zones;
+        }
+
+        // === 2. 射線法：判斷座標是否在多邊形內 ===
+        function isPointInPolygon(lat, lon, polygon) {
+            let x = lon, y = lat;
+            let inside = false;
+            for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+                let xi = polygon[i][0], yi = polygon[i][1];
+                let xj = polygon[j][0], yj = polygon[j][1];
+                
+                let intersect = ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+                if (intersect) inside = !inside;
+            }
+            return inside;
+        }
+
+        // === 3. 藍牙連線與發送指令 (維持不變) ===
         document.getElementById('connectBtn').addEventListener('click', async () => {
             try {
-                statusDiv.innerText = '尋找裝置中...';
-                // 請求連接 micro:bit UART 服務
-                bluetoothDevice = await navigator.bluetooth.requestDevice({
+                statusBox.innerText = '尋找裝置中...';
+                const device = await navigator.bluetooth.requestDevice({
                     filters: [{ namePrefix: 'BBC micro:bit' }],
-                    optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e'] // UART Service UUID
+                    optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e']
                 });
-
-                const server = await bluetoothDevice.gatt.connect();
+                const server = await device.gatt.connect();
                 const service = await server.getPrimaryService('6e400001-b5a3-f393-e0a9-e50e24dcca9e');
-                uartCharacteristic = await service.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e'); // TX Characteristic
+                uartCharacteristic = await service.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e');
                 
-                statusDiv.innerText = 'micro:bit 連線成功！';
+                statusBox.innerText = '✅ micro:bit 連線成功！';
                 document.getElementById('startGpsBtn').disabled = false;
             } catch (error) {
-                statusDiv.innerText = '連線失敗: ' + error;
+                statusBox.innerText = '連線失敗: ' + error;
             }
         });
 
-        // 2. 計算兩點 GPS 距離 (Haversine 公式)
-        function getDistance(lat1, lon1, lat2, lon2) {
-            const R = 6371; // 地球半徑 (公里)
-            const dLat = (lat2 - lat1) * Math.PI / 180;
-            const dLon = (lon2 - lon1) * Math.PI / 180;
-            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-                      Math.sin(dLon/2) * Math.sin(dLon/2);
-            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-        }
-
-        // 3. 發送藍牙訊號給 micro:bit
         async function sendCommand(cmd) {
             if (!uartCharacteristic) return;
             let encoder = new TextEncoder();
             await uartCharacteristic.writeValue(encoder.encode(cmd + '\n'));
         }
 
-        // 4. GPS 監測邏輯
+        // === 4. GPS 監測與警報判斷 ===
         document.getElementById('startGpsBtn').addEventListener('click', () => {
             if (navigator.geolocation) {
-                statusDiv.innerText = 'GPS 監測中...';
-                // 持續監聽位置變化
+                statusBox.innerText = 'GPS 監測中...';
+                
                 navigator.geolocation.watchPosition(async (position) => {
-                    const currentLat = position.coords.latitude;
-                    const currentLon = position.coords.longitude;
-                    gpsDataDiv.innerText = `座標：${currentLat.toFixed(4)}, ${currentLon.toFixed(4)}`;
+                    const lat = position.coords.latitude;
+                    const lon = position.coords.longitude;
+                    gpsDataDiv.innerText = `目前座標：${lat.toFixed(5)}, ${lon.toFixed(5)}`;
 
-                    // 判斷是否進入禁飛區
-                    const distance = getDistance(currentLat, currentLon, restrictedZone.lat, restrictedZone.lon);
+                    if (uploadedZones.length === 0) {
+                        statusBox.innerText = '⚠️ 請先上傳圖資！';
+                        return;
+                    }
+
+                    let currentStatus = "OK";
+                    let triggeredZone = "";
+
+                    // 依序比對每一個多邊形區塊
+                    for (let zone of uploadedZones) {
+                        if (isPointInPolygon(lat, lon, zone.polygon)) {
+                            if (zone.type === "RED") {
+                                currentStatus = "RED";
+                                triggeredZone = zone.name;
+                                break; // 紅區最高優先，直接跳出迴圈
+                            } else if (zone.type === "YEL") {
+                                currentStatus = "YEL";
+                                triggeredZone = zone.name;
+                            }
+                        }
+                    }
                     
-                    if (distance < restrictedZone.radiusKm) {
-                        statusDiv.innerText = '警告：進入紅區！';
-                        statusDiv.style.color = 'red';
+                    if (currentStatus === "RED") {
+                        statusBox.innerText = `🚨 禁飛區：${triggeredZone}`;
+                        statusBox.className = 'status-box danger';
                         await sendCommand("RED");
+                    } else if (currentStatus === "YEL") {
+                        statusBox.innerText = `⚠️ 限高區：${triggeredZone}`;
+                        statusBox.className = 'status-box warning';
+                        await sendCommand("YEL");
                     } else {
-                        statusDiv.innerText = '空域安全';
-                        statusDiv.style.color = 'green';
+                        statusBox.innerText = '✅ 空域安全';
+                        statusBox.className = 'status-box safe';
                         await sendCommand("OK");
                     }
                 }, (error) => {
-                    statusDiv.innerText = 'GPS 錯誤: ' + error.message;
+                    gpsDataDiv.innerText = 'GPS 錯誤: ' + error.message;
                 }, { enableHighAccuracy: true });
             } else {
                 alert('您的瀏覽器不支援 GPS');
