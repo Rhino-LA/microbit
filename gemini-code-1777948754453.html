@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>無人機禁航區檢測器</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; padding: 50px; }
+        button { padding: 15px 30px; font-size: 18px; margin: 10px; cursor: pointer; }
+        #status { margin-top: 20px; font-weight: bold; color: blue; }
+    </style>
+</head>
+<body>
+
+    <h2>micro:bit 空域警報中繼站</h2>
+    <button id="connectBtn">1. 連線 micro:bit</button>
+    <button id="startGpsBtn" disabled>2. 啟動 GPS 監測</button>
+    
+    <div id="status">目前狀態：尚未連線</div>
+    <div id="gpsData">座標：尚未取得</div>
+
+    <script>
+        let bluetoothDevice;
+        let uartCharacteristic;
+        const statusDiv = document.getElementById('status');
+        const gpsDataDiv = document.getElementById('gpsData');
+
+        // 模擬一個禁航區中心點 (例如：曾文溪流域附近的某個測試點)
+        const restrictedZone = { lat: 23.2, lon: 120.3, radiusKm: 2.0 };
+
+        // 1. 藍牙連線邏輯
+        document.getElementById('connectBtn').addEventListener('click', async () => {
+            try {
+                statusDiv.innerText = '尋找裝置中...';
+                // 請求連接 micro:bit UART 服務
+                bluetoothDevice = await navigator.bluetooth.requestDevice({
+                    filters: [{ namePrefix: 'BBC micro:bit' }],
+                    optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e'] // UART Service UUID
+                });
+
+                const server = await bluetoothDevice.gatt.connect();
+                const service = await server.getPrimaryService('6e400001-b5a3-f393-e0a9-e50e24dcca9e');
+                uartCharacteristic = await service.getCharacteristic('6e400003-b5a3-f393-e0a9-e50e24dcca9e'); // TX Characteristic
+                
+                statusDiv.innerText = 'micro:bit 連線成功！';
+                document.getElementById('startGpsBtn').disabled = false;
+            } catch (error) {
+                statusDiv.innerText = '連線失敗: ' + error;
+            }
+        });
+
+        // 2. 計算兩點 GPS 距離 (Haversine 公式)
+        function getDistance(lat1, lon1, lat2, lon2) {
+            const R = 6371; // 地球半徑 (公里)
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+                      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                      Math.sin(dLon/2) * Math.sin(dLon/2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+        }
+
+        // 3. 發送藍牙訊號給 micro:bit
+        async function sendCommand(cmd) {
+            if (!uartCharacteristic) return;
+            let encoder = new TextEncoder();
+            await uartCharacteristic.writeValue(encoder.encode(cmd + '\n'));
+        }
+
+        // 4. GPS 監測邏輯
+        document.getElementById('startGpsBtn').addEventListener('click', () => {
+            if (navigator.geolocation) {
+                statusDiv.innerText = 'GPS 監測中...';
+                // 持續監聽位置變化
+                navigator.geolocation.watchPosition(async (position) => {
+                    const currentLat = position.coords.latitude;
+                    const currentLon = position.coords.longitude;
+                    gpsDataDiv.innerText = `座標：${currentLat.toFixed(4)}, ${currentLon.toFixed(4)}`;
+
+                    // 判斷是否進入禁飛區
+                    const distance = getDistance(currentLat, currentLon, restrictedZone.lat, restrictedZone.lon);
+                    
+                    if (distance < restrictedZone.radiusKm) {
+                        statusDiv.innerText = '警告：進入紅區！';
+                        statusDiv.style.color = 'red';
+                        await sendCommand("RED");
+                    } else {
+                        statusDiv.innerText = '空域安全';
+                        statusDiv.style.color = 'green';
+                        await sendCommand("OK");
+                    }
+                }, (error) => {
+                    statusDiv.innerText = 'GPS 錯誤: ' + error.message;
+                }, { enableHighAccuracy: true });
+            } else {
+                alert('您的瀏覽器不支援 GPS');
+            }
+        });
+    </script>
+</body>
+</html>
